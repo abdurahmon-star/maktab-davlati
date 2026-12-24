@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Direktor daftari</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Segoe UI",system-ui,sans-serif;background:#0b0f2a;color:#fff;padding:20px;line-height:1.5}
+main{max-width:560px;margin:0 auto;display:grid;gap:16px}
+h1{color:#ffc93c;text-align:center;font-size:34px}
+a{color:#ffc93c}
+.box{background:#ffffff12;border:1px solid #ffffff22;border-radius:22px;padding:20px;display:grid;gap:12px}
+button{border:0;border-radius:40px;padding:14px 22px;font:700 17px inherit;cursor:pointer;background:#ffc93c;color:#14182b}
+#mic{width:150px;height:150px;border-radius:50%;justify-self:center;font-size:54px}
+#mic.on{background:#ff5262;animation:p 1s infinite}
+@keyframes p{50%{transform:scale(1.07)}}
+input,select,textarea{width:100%;border:0;border-radius:14px;padding:12px 14px;font:17px inherit;color:#14182b;background:#fff}
+label{font-size:14px;opacity:.75}
+#state{text-align:center;min-height:24px}
+.row{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #ffffff1c;padding:6px 0;font-size:15px}
+summary{cursor:pointer;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+  <p><a href="index.html">← Maktab davlati</a></p>
+  <h1>Direktor daftari</h1>
+  <div class="box">
+    <button id="mic" aria-label="Gapirish">🎤</button>
+    <div id="state">Bosing va ayting: “chiqim 200 ming, bo‘r uchun”</div>
+  </div>
+  <form class="box" id="form">
+    <div><label for="type">Turi</label>
+      <select id="type"><option>Kirim</option><option>Chiqim</option><option>Vazifa</option><option selected>Eslatma</option></select></div>
+    <div><label for="sum">Summa (so‘m)</label><input id="sum" inputmode="numeric" placeholder="bo‘sh qolishi mumkin"></div>
+    <div><label for="text">Izoh</label><textarea id="text" rows="2" required></textarea></div>
+    <button>Google Sheets’ga yozish</button>
+  </form>
+  <div class="box"><b>Oxirgi yozuvlar (shu qurilmada)</b><div id="list"></div></div>
+  <details class="box" id="setup">
+    <summary>⚙️ Sozlash (bir marta)</summary>
+    <input id="url" placeholder="Apps Script havolasi (https://script.google.com/…/exec)">
+    <input id="pass" type="password" placeholder="Maxfiy so‘z">
+    <button type="button" id="save">Saqlash</button>
+    <p style="font-size:14px;opacity:.75">Bu ma’lumot faqat shu qurilmaning brauzerida saqlanadi. Begona kompyuterda kiritmang.</p>
+  </details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem('daftar.' + k)) ?? d; } catch { return d; } },
+  set: (k, v) => localStorage.setItem('daftar.' + k, JSON.stringify(v))
+};
+const UNITS = {nol:0,bir:1,ikki:2,uch:3,"to'rt":4,besh:5,olti:6,yetti:7,sakkiz:8,"to'qqiz":9,"o'n":10,yigirma:20,"o'ttiz":30,qirq:40,ellik:50,oltmish:60,yetmish:70,sakson:80,"to'qson":90};
+const SCALES = {ming:1e3, million:1e6, mln:1e6, milliard:1e9};
+
+// "chiqim ikki yuz ming bo'r uchun" -> {type:'Chiqim', sum:200000, text:"bo'r uchun"}
+function parse(raw){
+  const words = raw.replace(/[‘’ʻʼ`]/g, "'").replace(/[.,!?]+(\s|$)/g, ' ').trim().split(/\s+/);
+  let type = 'Eslatma', total = 0, group = 0, seen = false, done = false;
+  const rest = [];
+  for (const w of words) {
+    const c = w.toLowerCase();
+    const t = {kirim:'Kirim', chiqim:'Chiqim', xarajat:'Chiqim', vazifa:'Vazifa', topshiriq:'Vazifa', eslatma:'Eslatma'}[c];
+    if (t) { type = t; continue; }
+    const money = type === 'Kirim' || type === 'Chiqim';
+    if (money && !done) {
+      if (c in UNITS) { group += UNITS[c]; seen = true; continue; }
+      if (/^\d+$/.test(c)) { group += Number(c); seen = true; continue; }
+      if (c === 'yuz' && seen) { group *= 100; continue; }
+      if (c in SCALES && seen) { total += group * SCALES[c]; group = 0; continue; }
+      if (seen) { done = true; if (/^so'm/.test(c)) continue; }
+    }
+    rest.push(w);
+  }
+  return {type, sum: seen ? total + group : '', text: rest.join(' ') || raw};
+}
+
+function draw(){
+  $('list').textContent = '';
+  for (const r of store.get('list', [])) {
+    const d = document.createElement('div'); d.className = 'row';
+    const a = document.createElement('span'); a.textContent = `${r.type}: ${r.text}`;
+    const b = document.createElement('span'); b.textContent = r.sum === '' ? '' : Number(r.sum).toLocaleString('ru-RU');
+    d.append(a, b); $('list').append(d);
+  }
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const url = store.get('url', ''), pass = store.get('pass', '');
+  if (!url || !pass) { $('setup').open = true; $('state').textContent = 'Avval pastdagi sozlashni to‘ldiring.'; return; }
+  const sum = $('sum').value.replace(/\s/g, '');
+  if (sum && !/^\d+$/.test(sum)) { $('state').textContent = 'Summaga faqat raqam yozing.'; return; }
+  const row = {type: $('type').value, sum: sum && Number(sum), text: $('text').value.trim()};
+  const button = e.submitter; if (button) button.disabled = true;
+  $('state').textContent = 'Yozilyapti…';
+  try {
+    // text/plain keeps this a simple request, which Apps Script accepts
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'text/plain'}, body: JSON.stringify({...row, pass})});
+    const data = await r.json();
+    if (!data.ok) throw new Error(data.error);
+    store.set('list', [row, ...store.get('list', [])].slice(0, 10)); draw();
+    $('sum').value = $('text').value = '';
+    $('state').textContent = '✅ Jadvalga yozildi';
+  } catch (err) {
+    $('state').textContent = 'Yozilmadi: ' + err.message;
+  } finally { if (button) button.disabled = false; }
+};
+
+$('save').onclick = () => {
+  const url = $('url').value.trim();
+  if (!url.startsWith('https://script.google.com/')) { $('state').textContent = 'Havola script.google.com bilan boshlanishi kerak.'; return; }
+  store.set('url', url); store.set('pass', $('pass').value); $('setup').open = false; $('state').textContent = 'Saqlandi.';
+};
+
+$('mic').onclick = () => {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) { $('state').textContent = 'Bu brauzerda ovoz ishlamaydi, qo‘lda yozing.'; return; }
+  const r = new Rec(); r.lang = 'uz-UZ';
+  r.onstart = () => { $('mic').classList.add('on'); $('state').textContent = 'Eshityapman…'; };
+  r.onend = () => $('mic').classList.remove('on');
+  r.onerror = e => $('state').textContent = 'Mikrofon ishlamadi: ' + e.error;
+  r.onresult = e => {
+    const p = parse(e.results[0][0].transcript);
+    $('type').value = p.type; $('sum').value = p.sum; $('text').value = p.text;
+    $('state').textContent = 'Tekshiring, to‘g‘ri bo‘lsa pastdagi tugmani bosing.';
+  };
+  r.start();
+};
+
+$('url').value = store.get('url', ''); $('pass').value = store.get('pass', '');
+draw();
+</script>
+</body>
+</html>
