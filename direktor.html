@@ -47,6 +47,13 @@ summary{cursor:pointer;font-weight:700}
     <div id="state"></div>
   </div>
   <div class="box"><b>Oxirgi yozuvlar (shu qurilmada)</b><div id="list"></div></div>
+  <form class="box" id="open">
+    <b>📊 Jadvalni ochish</b>
+    <input id="openpass" type="password" placeholder="Maxfiy so‘z">
+    <button>Ochish</button>
+    <div id="openstate"></div>
+    <a id="sheet" target="_blank" rel="noopener" hidden style="font-size:20px;font-weight:700;text-align:center">➡ Google Sheets’ni ochish</a>
+  </form>
   <details class="box" id="setup">
     <summary>⚙️ Sozlash (bir marta)</summary>
     <input id="url" placeholder="Apps Script havolasi (https://script.google.com/…/exec)">
@@ -174,19 +181,22 @@ $('save').onclick = () => {
   store.set('url', url); store.set('pass', $('pass').value); $('setup').open = false; $('state').textContent = 'Saqlandi.';
 };
 
-$('mic').onclick = () => {
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Rec) { $('state').textContent = 'Bu brauzerda ovoz ishlamaydi, qo‘lda yozing.'; return; }
-  const r = new Rec(); r.lang = 'uz-UZ';
-  r.onstart = () => { $('mic').classList.add('on'); $('state').textContent = 'Eshityapman…'; };
-  r.onend = () => $('mic').classList.remove('on');
-  r.onerror = e => $('state').textContent = 'Mikrofon ishlamadi: ' + e.error;
-  r.onresult = e => {
-    const p = parse(e.results[0][0].transcript);
-    $('type').value = p.type; $('sum').value = p.sum; $('text').value = p.text;
-    $('state').textContent = 'Tekshiring, to‘g‘ri bo‘lsa pastdagi tugmani bosing.';
-  };
-  r.start();
+// the sheet's address is handed out only after the script has checked the password
+$('open').onsubmit = async e => {
+  e.preventDefault();
+  const url = store.get('url', ''), pass = $('openpass').value, info = $('openstate');
+  $('sheet').hidden = true;
+  if (!url) { $('setup').open = true; info.textContent = 'Avval pastdagi sozlashni to‘ldiring.'; return; }
+  if (!pass) { info.textContent = 'Parolni yozing.'; return; }
+  info.textContent = 'Tekshirilyapti…';
+  try {
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'text/plain'}, body: JSON.stringify({action:'open', pass})});
+    const data = await r.json();
+    if (!data.ok) throw new Error(data.error);
+    if (!String(data.url).startsWith('https://docs.google.com/')) throw new Error('jadval havolasi kelmadi');
+    $('openpass').value = '';
+    $('sheet').href = data.url; $('sheet').hidden = false; info.textContent = '';
+  } catch (err) { info.textContent = 'Ochilmadi: ' + err.message; }
 };
 
 $('url').value = store.get('url', ''); $('pass').value = store.get('pass', '');
