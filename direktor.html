@@ -27,17 +27,25 @@ summary{cursor:pointer;font-weight:700}
 <main>
   <p><a href="index.html">← Maktab davlati</a></p>
   <h1>Direktor daftari</h1>
-  <div class="box">
-    <button id="mic" aria-label="Gapirish">🎤</button>
-    <div id="state">Bosing va ayting: “chiqim 200 ming, bo‘r uchun”</div>
+  <div class="box" style="text-align:center">
+    <div id="step" style="opacity:.7">Kirim va chiqimni ketma-ket so‘rayman</div>
+    <div id="ask" style="font-size:24px;font-weight:700"></div>
+    <button id="start" type="button">▶ Yangi yozuv</button>
+    <div id="choice" hidden style="display:flex;gap:12px;justify-content:center">
+      <button type="button" data-v="Kirim" style="background:#2ecc71">Kirim</button>
+      <button type="button" data-v="Chiqim" style="background:#ff5262">Chiqim</button>
+    </div>
+    <form id="reply" hidden style="display:grid;gap:10px">
+      <input id="answer" autocomplete="off">
+      <button>Keyingisi →</button>
+    </form>
+    <div id="confirm" hidden style="display:flex;gap:12px;justify-content:center">
+      <button type="button" id="yes" style="background:#2ecc71">✔ Ha, yozilsin</button>
+      <button type="button" id="no">✖ Bekor</button>
+    </div>
+    <button id="mic" type="button" aria-label="Gapirish" hidden>🎤</button>
+    <div id="state"></div>
   </div>
-  <form class="box" id="form">
-    <div><label for="type">Turi</label>
-      <select id="type"><option>Kirim</option><option>Chiqim</option><option>Vazifa</option><option selected>Eslatma</option></select></div>
-    <div><label for="sum">Summa (so‘m)</label><input id="sum" inputmode="numeric" placeholder="bo‘sh qolishi mumkin"></div>
-    <div><label for="text">Izoh</label><textarea id="text" rows="2" required></textarea></div>
-    <button>Google Sheets’ga yozish</button>
-  </form>
   <div class="box"><b>Oxirgi yozuvlar (shu qurilmada)</b><div id="list"></div></div>
   <details class="box" id="setup">
     <summary>⚙️ Sozlash (bir marta)</summary>
@@ -56,28 +64,19 @@ const store = {
 const UNITS = {nol:0,bir:1,ikki:2,uch:3,"to'rt":4,besh:5,olti:6,yetti:7,sakkiz:8,"to'qqiz":9,"o'n":10,yigirma:20,"o'ttiz":30,qirq:40,ellik:50,oltmish:60,yetmish:70,sakson:80,"to'qson":90};
 const SCALES = {ming:1e3, million:1e6, mln:1e6, milliard:1e9};
 
-// "chiqim ikki yuz ming bo'r uchun" -> {type:'Chiqim', sum:200000, text:"bo'r uchun"}
-function parse(raw){
-  const words = raw.replace(/[‘’ʻʼ`]/g, "'").replace(/[.,!?]+(\s|$)/g, ' ').trim().split(/\s+/);
-  let type = 'Eslatma', total = 0, group = 0, seen = false, done = false;
-  const rest = [];
-  for (const w of words) {
-    const c = w.toLowerCase();
-    const t = {kirim:'Kirim', chiqim:'Chiqim', xarajat:'Chiqim', vazifa:'Vazifa', topshiriq:'Vazifa', eslatma:'Eslatma'}[c];
-    if (t) { type = t; continue; }
-    const money = type === 'Kirim' || type === 'Chiqim';
-    if (money && !done) {
-      if (c in UNITS) { group += UNITS[c]; seen = true; continue; }
-      if (/^\d+$/.test(c)) { group += Number(c); seen = true; continue; }
-      if (c === 'yuz' && seen) { group *= 100; continue; }
-      if (c in SCALES && seen) { total += group * SCALES[c]; group = 0; continue; }
-      if (seen) { done = true; if (/^so'm/.test(c)) continue; }
-    }
-    rest.push(w);
+// "ikki yuz ming" / "200 000" -> 200000, or null
+function parseSum(raw){
+  const words = raw.toLowerCase().replace(/[‘’ʻʼ`]/g, "'").replace(/(\d)[\s.,](?=\d{3}(\D|$))/g, '$1').replace(/[.,!?]+(\s|$)/g, ' ').trim().split(/\s+/);
+  let total = 0, group = 0, seen = false;
+  for (const c of words) {
+    if (c in UNITS) { group += UNITS[c]; seen = true; }
+    else if (/^\d+$/.test(c)) { group += Number(c); seen = true; }
+    else if (c === 'yuz' && seen) group *= 100;
+    else if (c in SCALES && seen) { total += group * SCALES[c]; group = 0; }
+    else if (!/^so'm/.test(c)) return null;
   }
-  return {type, sum: seen ? total + group : '', text: rest.join(' ') || raw};
+  return seen && total + group > 0 ? total + group : null;
 }
-
 function draw(){
   $('list').textContent = '';
   for (const r of store.get('list', [])) {
@@ -88,28 +87,87 @@ function draw(){
   }
 }
 
-$('form').onsubmit = async e => {
-  e.preventDefault();
+// ---------- one question at a time: type, sum, note, confirm ----------
+let step = null, row = {}, rec = null, sending = false;
+const QUESTIONS = {type: 'Kirimmi yoki chiqimmi?', sum: 'Summa qancha?', text: 'Izohini ayting', confirm: ''};
+
+function stopListening(){ if (rec) { const r = rec; rec = null; r.abort(); $('mic').classList.remove('on'); } }
+function listen(){
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec || !step) return;
+  stopListening();
+  const r = rec = new Rec(); r.lang = 'uz-UZ';
+  r.onresult = e => { if (rec === r) { rec = null; $('mic').classList.remove('on'); answer(e.results[0][0].transcript); } };
+  r.onerror = e => $('state').textContent = e.error === 'no-speech' ? 'Eshitmadim, 🎤 ni bosing' : 'Mikrofon ishlamadi: ' + e.error + '. Yozib javob bering.';
+  r.onend = () => { if (rec === r) { rec = null; $('mic').classList.remove('on'); } };
+  $('mic').classList.add('on'); r.start();
+}
+// read the question aloud when an Uzbek voice exists, then listen
+function ask(){
+  const q = step === 'confirm' ? `${row.type}, ${row.sum.toLocaleString('ru-RU')} so‘m, ${row.text}. Yozaymi?` : QUESTIONS[step];
+  $('ask').textContent = q;
+  $('step').textContent = {type:'1-qadam', sum:'2-qadam', text:'3-qadam', confirm:'Tekshiring'}[step];
+  $('choice').hidden = step !== 'type'; $('choice').style.display = step === 'type' ? 'flex' : 'none';
+  $('reply').hidden = !(step === 'sum' || step === 'text'); $('reply').style.display = $('reply').hidden ? 'none' : 'grid';
+  $('confirm').hidden = step !== 'confirm'; $('confirm').style.display = step === 'confirm' ? 'flex' : 'none';
+  $('answer').value = ''; $('mic').hidden = false; $('state').textContent = '';
+  const synth = window.speechSynthesis, voice = synth && synth.getVoices().find(v => v.lang.toLowerCase().startsWith('uz'));
+  stopListening();
+  if (!voice) return listen();
+  synth.cancel();
+  const u = new SpeechSynthesisUtterance(q), current = step; u.voice = voice; u.lang = voice.lang;
+  u.onend = () => { if (step === current) listen(); };
+  synth.speak(u);
+}
+function finish(message){
+  step = null; stopListening();
+  for (const id of ['choice','reply','confirm']) { $(id).hidden = true; $(id).style.display = 'none'; }
+  $('mic').hidden = true; $('start').hidden = false; $('ask').textContent = ''; $('step').textContent = 'Kirim va chiqimni ketma-ket so‘rayman';
+  $('state').textContent = message;
+}
+function answer(said){
+  const t = said.toLowerCase().replace(/[‘’ʻʼ`]/g, "'").replace(/[.!?]/g, '').trim();
+  if (/bekor|to'xta/.test(t)) return finish('Bekor qilindi');
+  if (step === 'type') {
+    if (/kirim|tushum/.test(t)) row.type = 'Kirim';
+    else if (/chiqim|xarajat/.test(t)) row.type = 'Chiqim';
+    else { $('state').textContent = '“Kirim” yoki “chiqim” deng'; return; }
+    step = 'sum';
+  } else if (step === 'sum') {
+    const n = parseSum(said);
+    if (n === null) { $('state').textContent = 'Summani tushunmadim, qayta ayting yoki raqam yozing'; return; }
+    row.sum = n; step = 'text';
+  } else if (step === 'text') {
+    if (!said.trim()) return;
+    row.text = said.trim(); step = 'confirm';
+  } else if (step === 'confirm') {
+    if (/^(ha\b|xa\b|yoz|tasdiq)/.test(t)) return send();
+    if (/^yo'q/.test(t)) return finish('Bekor qilindi');
+    $('state').textContent = '“Ha” yoki “yo‘q” deng'; return;
+  }
+  ask();
+}
+async function send(){
+  if (sending) return;
   const url = store.get('url', ''), pass = store.get('pass', '');
-  if (!url || !pass) { $('setup').open = true; $('state').textContent = 'Avval pastdagi sozlashni to‘ldiring.'; return; }
-  const sum = $('sum').value.replace(/\s/g, '');
-  if (sum && !/^\d+$/.test(sum)) { $('state').textContent = 'Summaga faqat raqam yozing.'; return; }
-  const row = {type: $('type').value, sum: sum && Number(sum), text: $('text').value.trim()};
-  const button = e.submitter; if (button) button.disabled = true;
-  $('state').textContent = 'Yozilyapti…';
+  if (!url || !pass) { $('setup').open = true; $('state').textContent = 'Avval pastdagi sozlashni to‘ldiring, so‘ng “Ha”ni bosing.'; return; }
+  sending = true; stopListening(); $('state').textContent = 'Yozilyapti…';
   try {
     // text/plain keeps this a simple request, which Apps Script accepts
     const r = await fetch(url, {method:'POST', headers:{'Content-Type':'text/plain'}, body: JSON.stringify({...row, pass})});
     const data = await r.json();
     if (!data.ok) throw new Error(data.error);
-    store.set('list', [row, ...store.get('list', [])].slice(0, 10)); draw();
-    $('sum').value = $('text').value = '';
-    $('state').textContent = '✅ Jadvalga yozildi';
-  } catch (err) {
-    $('state').textContent = 'Yozilmadi: ' + err.message;
-  } finally { if (button) button.disabled = false; }
-};
-
+    store.set('list', [{...row}, ...store.get('list', [])].slice(0, 10)); draw();
+    finish('✅ Jadvalga yozildi');
+  } catch (err) { $('state').textContent = 'Yozilmadi: ' + err.message; }
+  finally { sending = false; }
+}
+$('start').onclick = () => { row = {}; step = 'type'; $('start').hidden = true; ask(); };
+for (const b of $('choice').querySelectorAll('button')) b.onclick = () => answer(b.dataset.v);
+$('reply').onsubmit = e => { e.preventDefault(); answer($('answer').value); };
+$('yes').onclick = send;
+$('no').onclick = () => finish('Bekor qilindi');
+$('mic').onclick = listen;
 $('save').onclick = () => {
   const url = $('url').value.trim();
   if (!url.startsWith('https://script.google.com/')) { $('state').textContent = 'Havola script.google.com bilan boshlanishi kerak.'; return; }
